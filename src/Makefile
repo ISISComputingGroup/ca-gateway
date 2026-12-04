@@ -31,7 +31,7 @@ ifeq ($(USE_PCRE2),YES)
     ifdef PCRE_DIR
       # Modern or MSYS2 pcre used in Windows context
       USR_INCLUDES += -I$(PCRE_DIR)/include
-      PROD_LIBS += pcre
+      PROD_LIBS += pcre2
       pcre_DIR = $(PCRE_DIR)/lib/$(T_A)
     else
       # MSYS2 package pcre2-devel used in MSYSTEM context

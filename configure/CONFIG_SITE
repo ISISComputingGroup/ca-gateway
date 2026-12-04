@@ -24,7 +24,7 @@ ifeq ($(OS_CLASS),WIN32)
     # For PCRE2 on Windows
     #    PCRE2 releases are at https://github.com/PCRE2Project/pcre2/releases
     #    install libraries and includes and set the install location here
-    PCRE_DIR=C:/Pcre2
+    #PCRE_DIR=C:/Pcre2
     PCRE_DIR = $(EPICS_KIT_ROOT)/support/pcre/master
 
     # For REGEX on Windows
