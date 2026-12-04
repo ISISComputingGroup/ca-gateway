@@ -38,6 +38,9 @@
 #include <signal.h>
 #include <sys/types.h>
 #include <sys/stat.h>
+#ifndef _WIN32
+#include <grp.h>
+#endif
 #include <errno.h>
 
 #ifdef _WIN32
@@ -117,6 +120,7 @@ static void hideConsoleWindow()
 //	-command file_name = USR1 command list file
 //	-putlog file_name = putlog file
 //  -caputlog = address (IP:port) for caPutLog server
+//  -caputlogjson = address (IP:port) for caPutLog server (json format)
 //	-report file_name = report file
 //	-home directory = the program's home directory
 //	-connect_timeout number = clear PV connect requests every number seconds
@@ -185,8 +189,10 @@ static void hideConsoleWindow()
 #define PARM_ARCHIVE		  27
 #ifdef WITH_CAPUTLOG
   #define PARM_CAPUTLOG       28
+  #define PARM_CAPUTLOGJSON   29
 #endif
-#define PARM_HIDE			  29
+#define PARM_NO_SCRIPTS       30
+#define PARM_HIDE			  31
 
 #define HOME_DIR_SIZE    300
 
@@ -200,12 +206,14 @@ static int client_port=0;
 static int make_server=0;
 static bool cache=1;
 static bool archive=0;
+static bool make_scripts=true;
 static char *home_directory;
 static const char *log_file=NULL;
 static const char *putlog_file=NULL;
 static const char *report_file=NULL;
 #ifdef WITH_CAPUTLOG
 static const char *caputlog_address=NULL;
+static bool caputlog_json=false;
 #endif
 #ifndef _WIN32
 static pid_t parent_pid;
@@ -229,6 +237,8 @@ static PARM_STUFF ptable[] = {
     { "-command",             8, PARM_COMMAND,     "file_name" },
     { "-putlog",              7, PARM_PUTLOG,      "file_name" },
 #ifdef WITH_CAPUTLOG
+    // must come before "-caputlog", as options are matched by prefix
+    { "-caputlogjson",       13, PARM_CAPUTLOGJSON, "address (ip:port)" },
     { "-caputlog",            9, PARM_CAPUTLOG,    "address (ip:port)" },
 #endif
     { "-report",              7, PARM_REPORT,      "file_name" },
@@ -251,6 +261,7 @@ static PARM_STUFF ptable[] = {
     { "-mask",                5, PARM_MASK,        "event_mask" },
 	{ "-no_cache",            9, PARM_CACHE,       "(no caching)" },
 	{ "-archive",             8, PARM_ARCHIVE,     "archive monitor" },
+    { "-no_scripts",         11, PARM_NO_SCRIPTS,  "(no killer/restart files)" },
     { "-hide",                5, PARM_HIDE,        "(WIN32: hide console window)" },
     { "-help",                5, PARM_HELP,        NULL },
     { NULL,                  -1, -1,               NULL }
@@ -439,89 +450,90 @@ static int startEverything(char *prefix)
 
 #ifndef _WIN32
 	// Make script file ("gateway.killer" by default)
-	errno=0;
-	if((fp=fopen(GATE_SCRIPT_FILE,"w"))==(FILE*)NULL) {
-		fprintf(stderr,"Opening script file failed: %s\n",
-		  GATE_SCRIPT_FILE);
-		fflush(stderr);
-		perror("Reason");
-		fflush(stderr);
-		fp=stderr;
-	}
-	fprintf(fp,"\n");
-	fprintf(fp,"# options:\n");
-	fprintf(fp,"# home=<%s>\n",home_directory);
-	fprintf(fp,"# log file=<%s>\n",log_file);
-	fprintf(fp,"# access file=<%s>\n",global_resources->accessFile());
-	fprintf(fp,"# pvlist file=<%s>\n",global_resources->listFile());
-	fprintf(fp,"# command file=<%s>\n",global_resources->commandFile());
-	fprintf(fp,"# putlog file=<%s>\n",global_resources->putlogFile());
+	if(make_scripts) {
+		errno=0;
+		if((fp=fopen(GATE_SCRIPT_FILE,"w"))==(FILE*)NULL) {
+			fprintf(stderr,"Opening script file failed: %s\n",
+			  GATE_SCRIPT_FILE);
+			fflush(stderr);
+			perror("Reason");
+			fflush(stderr);
+			fp=stderr;
+		}
+		fprintf(fp,"\n");
+		fprintf(fp,"# options:\n");
+		fprintf(fp,"# home=<%s>\n",home_directory);
+		fprintf(fp,"# log file=<%s>\n",log_file);
+		fprintf(fp,"# access file=<%s>\n",global_resources->accessFile());
+		fprintf(fp,"# pvlist file=<%s>\n",global_resources->listFile());
+		fprintf(fp,"# command file=<%s>\n",global_resources->commandFile());
+		fprintf(fp,"# putlog file=<%s>\n",global_resources->putlogFile());
 #ifdef WITH_CAPUTLOG
-	fprintf(fp,"# caputlog address=<%s>\n",global_resources->caputlogAddress());
+		fprintf(fp,"# caputlog address=<%s>\n",global_resources->caputlogAddress());
+		fprintf(fp,"# caputlog format=<%s>\n",global_resources->caputlogFormatString());
 #endif
-	fprintf(fp,"# report file=<%s>\n",global_resources->reportFile());
-	fprintf(fp,"# debug level=%d\n",global_resources->debugLevel());
-	fprintf(fp,"# dead timeout=%ld\n",global_resources->deadTimeout());
-	fprintf(fp,"# connect timeout=%ld\n",global_resources->connectTimeout());
-	fprintf(fp,"# disconnect timeout=%ld\n",global_resources->disconnectTimeout());
-	fprintf(fp,"# reconnect inhibit time=%ld\n",global_resources->reconnectInhibit());
-	fprintf(fp,"# inactive timeout=%ld\n",global_resources->inactiveTimeout());
-	fprintf(fp,"# event mask=%s\n",global_resources->eventMaskString());
-	fprintf(fp,"# user id=%ld\n",(long)getuid());
-	fprintf(fp,"# group id=%ld\n",(long)getgid());
-	fprintf(fp,"# caching=%s\n",global_resources->getCacheMode() ? "enabled" : "disabled" );
-	fprintf(fp,"# archive monitor=%s\n",global_resources->getArchiveMode() ? "enabled" : "disabled" );
+		fprintf(fp,"# report file=<%s>\n",global_resources->reportFile());
+		fprintf(fp,"# debug level=%d\n",global_resources->debugLevel());
+		fprintf(fp,"# dead timeout=%ld\n",global_resources->deadTimeout());
+		fprintf(fp,"# connect timeout=%ld\n",global_resources->connectTimeout());
+		fprintf(fp,"# disconnect timeout=%ld\n",global_resources->disconnectTimeout());
+		fprintf(fp,"# reconnect inhibit time=%ld\n",global_resources->reconnectInhibit());
+		fprintf(fp,"# inactive timeout=%ld\n",global_resources->inactiveTimeout());
+		fprintf(fp,"# event mask=%s\n",global_resources->eventMaskString());
+		fprintf(fp,"# user id=%ld\n",(long)getuid());
+		fprintf(fp,"# group id=%ld\n",(long)getgid());
+		fprintf(fp,"# caching=%s\n",global_resources->getCacheMode() ? "enabled" : "disabled" );
+		fprintf(fp,"# archive monitor=%s\n",global_resources->getArchiveMode() ? "enabled" : "disabled" );
 
-	// Print command-line arguments
-	fprintf(fp,"# \n");
-	fprintf(fp,"# environment set from command line:\n");
-	if(client_ip_addr) {
-		fprintf(fp,"# %s\n",gate_ca_list);
-		fprintf(fp,"# %s\n",gate_ca_auto_list);
-	}
-	if(server_ip_addr) fprintf(fp,"# %s\n",gate_cas_addr);
-	if(server_ignore_ip_addr) fprintf(fp,"# %s\n",gate_cas_ignore_addr);
-	if(client_port) fprintf(fp,"# %s\n",gate_ca_port);
-	if(server_port) fprintf(fp,"# %s\n",gate_cas_port);
+		// Print command-line arguments
+		fprintf(fp,"# \n");
+		fprintf(fp,"# environment set from command line:\n");
+		if(client_ip_addr) {
+			fprintf(fp,"# %s\n",gate_ca_list);
+			fprintf(fp,"# %s\n",gate_ca_auto_list);
+		}
+		if(server_ip_addr) fprintf(fp,"# %s\n",gate_cas_addr);
+		if(server_ignore_ip_addr) fprintf(fp,"# %s\n",gate_cas_ignore_addr);
+		if(client_port) fprintf(fp,"# %s\n",gate_ca_port);
+		if(server_port) fprintf(fp,"# %s\n",gate_cas_port);
 
-	// Print kill information
-	fprintf(fp,"# \n");
-	fprintf(fp,"# use the following to execute commands in command file:\n");
-	fprintf(fp,"#    kill -USR1 %d\n",sid);
-	fprintf(fp,"# use the following to get a PV summary report in the log:\n");
-	fprintf(fp,"#    kill -USR2 %d\n",sid);
+		// Print kill information
+		fprintf(fp,"# \n");
+		fprintf(fp,"# use the following to execute commands in command file:\n");
+		fprintf(fp,"#    kill -USR1 %d\n",sid);
+		fprintf(fp,"# use the following to get a PV summary report in the log:\n");
+		fprintf(fp,"#    kill -USR2 %d\n",sid);
 
-	fprintf(fp,"# \n");
+		fprintf(fp,"# \n");
 
-	if(global_resources->isReadOnly()) {
-		fprintf(fp,"# Gateway running in read-only mode.\n");
-	}
+		if(global_resources->isReadOnly()) {
+			fprintf(fp,"# Gateway running in read-only mode.\n");
+		}
 
-	fprintf(fp,"\n kill %ld # to kill everything\n\n",(long)parent_pid);
-	fprintf(fp,"\n # kill %u # to kill off this gateway\n\n",sid);
-	fflush(fp);
+		fprintf(fp,"\n kill %ld # to kill everything\n\n",(long)parent_pid);
+		fprintf(fp,"\n # kill %u # to kill off this gateway\n\n",sid);
+		fflush(fp);
 
-	if(fp!=stderr) fclose(fp);
-	chmod(GATE_SCRIPT_FILE,00755);
-#endif  //#ifndef _WIN32
+		if(fp!=stderr) fclose(fp);
+		chmod(GATE_SCRIPT_FILE,00755);
 
-#ifndef _WIN32
-	// Make script file ("gateway.restart" by default)
-	errno=0;
-	if((fp=fopen(GATE_RESTART_FILE,"w"))==(FILE*)NULL) {
-		fprintf(stderr,"Opening restart file failed: %s\n",
-		  GATE_RESTART_FILE);
-		fflush(stderr);
-		perror("Reason");
-		fflush(stderr);
-		fp=stderr;
-	}
+		// Make script file ("gateway.restart" by default)
+		errno=0;
+		if((fp=fopen(GATE_RESTART_FILE,"w"))==(FILE*)NULL) {
+			fprintf(stderr,"Opening restart file failed: %s\n",
+			  GATE_RESTART_FILE);
+			fflush(stderr);
+			perror("Reason");
+			fflush(stderr);
+			fp=stderr;
+		}
 
-	fprintf(fp,"\n kill %d # to kill off this gateway\n\n",sid);
-	fflush(fp);
+		fprintf(fp,"\n kill %d # to kill off this gateway\n\n",sid);
+		fflush(fp);
 
-	if(fp!=stderr) fclose(fp);
-	chmod(GATE_RESTART_FILE,00755);
+		if(fp!=stderr) fclose(fp);
+		chmod(GATE_RESTART_FILE,00755);
+	} // if(make_scripts)
 #endif  //#ifndef _WIN32
 
 	// Increase process limits to max
@@ -719,8 +731,10 @@ static int startEverything(char *prefix)
 int main(int argc, char** argv)
 {
 #ifndef _WIN32
-	uid_t uid;
-	gid_t gid;
+	uid_t uid=0;
+	gid_t gid=0;
+	int have_uid=0;
+	int have_gid=0;
 #endif
 	int i,j,k;
 	int not_done=1;
@@ -815,6 +829,10 @@ int main(int argc, char** argv)
 					archive=1;
 					not_done=0;
 					break;
+				case PARM_NO_SCRIPTS:
+					make_scripts=false;
+					not_done=0;
+					break;
 				case PARM_RO:
 					read_only=1;
 					not_done=0;
@@ -829,12 +847,14 @@ int main(int argc, char** argv)
 					else {
 						if(argv[i][0]=='-') no_error=0;
 						else {
-							if(sscanf(argv[i],"%d",(int *)&uid)<1) {
+							int id;
+							if(sscanf(argv[i],"%d",&id)<1 || id<0) {
 								fprintf(stderr,"\nBad value %s for %s\n",
 								  argv[i],ptable[j].parm);
 								no_error=0;
 							} else {
-								setuid(uid);
+								uid=(uid_t)id;
+								have_uid=1;
 								not_done=0;
 							}
 						}
@@ -847,12 +867,14 @@ int main(int argc, char** argv)
 					else {
 						if(argv[i][0]=='-') no_error=0;
 						else {
-							if(sscanf(argv[i],"%d",(int *)&gid)<1) {
+							int id;
+							if(sscanf(argv[i],"%d",&id)<1 || id<0) {
 								fprintf(stderr,"\nBad value %s for %s\n",
 								  argv[i],ptable[j].parm);
 								no_error=0;
 							} else {
-								setgid(gid);
+								gid=(gid_t)id;
+								have_gid=1;
 								not_done=0;
 							}
 						}
@@ -900,7 +922,15 @@ int main(int argc, char** argv)
 					}
 					break;
 #ifdef WITH_CAPUTLOG
+				case PARM_CAPUTLOGJSON:
+#ifndef WITH_CAPUTLOG_JSON
+					fprintf(stderr,"\n%s: the caPutLog module used for this build "
+					  "does not support the JSON format\n",ptable[j].parm);
+					no_error=0;
+					break;
+#endif
 				case PARM_CAPUTLOG:
+					caputlog_json = (ptable[j].id != PARM_CAPUTLOG);
 					if(++i>=argc) no_error=0;
 					else {
 						if(argv[i][0]=='-') no_error=0;
@@ -1141,6 +1171,7 @@ int main(int argc, char** argv)
 		fprintf(stderr,"\tputlog=%s\n",gr->putlogFile());
 #ifdef WITH_CAPUTLOG
 		fprintf(stderr,"\tcaputlog=%s\n",gr->caputlogAddress());
+        fprintf(stderr,"\tcaputlogformat=%s\n",gr->caputlogFormatString());
 #endif
 		fprintf(stderr,"\treport=%s\n",gr->reportFile());
 		fprintf(stderr,"\tdead=%ld\n",gr->deadTimeout());
@@ -1161,6 +1192,30 @@ int main(int argc, char** argv)
 		  "files exist in home)\n");
 		return -1;
 	}
+
+#ifndef _WIN32
+	// Drop privileges. The group must be changed first: once the user id
+	// is no longer root, the process is not allowed to change its group.
+	if(have_gid || have_uid) {
+		if(geteuid()==0) {
+			// Drop supplementary groups (e.g. root's) while still privileged
+			if(setgroups(have_gid?1:0,&gid)<0) {
+				perror("setgroups failed");
+				return -1;
+			}
+		}
+		if(have_gid && setgid(gid)<0) {
+			fprintf(stderr,"Cannot set group id to %ld: %s\n",
+			  (long)gid,strerror(errno));
+			return -1;
+		}
+		if(have_uid && setuid(uid)<0) {
+			fprintf(stderr,"Cannot set user id to %ld: %s\n",
+			  (long)uid,strerror(errno));
+			return -1;
+		}
+	}
+#endif
 
 	// Change to the specified home directory
 	if(home_dir)
@@ -1195,6 +1250,7 @@ int main(int argc, char** argv)
 	if(putlog_file)	    	gr->setPutlogFile(putlog_file);
 #ifdef WITH_CAPUTLOG
 	if(caputlog_address)  	gr->setCaPutlogAddress(caputlog_address);
+    gr->setCaPutlogJson(caputlog_json);
 #endif
 	if(report_file)	    	gr->setReportFile(report_file);
 	if(hide_console)		hideConsoleWindow();
@@ -1348,7 +1404,8 @@ int main(int argc, char** argv)
 		fprintf(stderr," command file = <%s>\n",gr->commandFile());
 		fprintf(stderr," putlog file = <%s>\n",gr->putlogFile());
 #ifdef WITH_CAPUTLOG
-		fprintf(stderr," caputlog address = <%s>\n",gr->caputlogAddress());
+        fprintf(stderr," caputlog address = <%s>\n",gr->caputlogAddress());
+        fprintf(stderr," caputlog format = <%s>\n",gr->caputlogFormatString());
 #endif
 		fprintf(stderr," report file = <%s>\n",gr->reportFile());
 		fprintf(stderr," debug level = %d\n",gr->debugLevel());
@@ -1424,14 +1481,22 @@ static void print_instructions(void)
 	pr(stderr,"-putlog file_name: Name of file where gateway put logging goes.\n");
 	pr(stderr," Put logging is specified with TRAPWRITE in the access file.\n\n");
 
+#ifdef WITH_CAPUTLOG
+    pr(stderr,"-caputlog ip_addr:port: Address of log server for gateway put logging.\n");
+#ifdef WITH_CAPUTLOG_JSON
+    pr(stderr,"-caputlogjson ip_addr:port: Address of log server for JSON gateway put logging.\n");
+#endif
+    pr(stderr," Put logging is specified with TRAPWRITE in the access file.\n\n");
+#endif
+
 	pr(stderr,"-report file_name: Name of file where gateway reports go.\n");
 	pr(stderr," Reports are appended to this file if it exists.\n\n");
 
 	pr(stderr,"-home directory: Home directory where all your gateway\n");
 	pr(stderr," configuration files are kept where log and command files go.\n\n");
 
-	pr(stderr,"-sip IP_address: IP address that gateway's CA server listens\n");
-	pr(stderr," for PV requests.  Sets env variable EPICS_CAS_INTF_ADDR.\n\n");
+	pr(stderr,"-sip IP_address_list: IP address list that gateway's CA server listens\n");
+	pr(stderr," for PV requests.  Sets env variable EPICS_CAS_INTF_ADDR_LIST.\n\n");
 
 	pr(stderr,"-signore IP_address_list: IP address that gateway's CA server\n");
 	pr(stderr," ignores.  Sets env variable EPICS_CAS_IGNORE_ADDR_LIST.\n\n");
@@ -1497,6 +1562,9 @@ static void print_instructions(void)
 
 	pr(stderr,"-archive: Enables archive monitor. Additional log event monitor is \n");
 	pr(stderr," is created.\n");
+
+	pr(stderr,"-no_scripts: Do not create the gateway.killer and gateway.restart\n");
+	pr(stderr," script files in the home directory (e.g. when managed by systemd).\n");
 
 }
 
@@ -1647,7 +1715,7 @@ static int setEnv(const char *var, int ival, char **envString)
 	}
 #else
 	char *pVal=strchr(*envString,'=');
-	if(!pVal || !(pVal+1)) {
+	if(!pVal || !pVal[1]) {
 		epicsEnvSet(var,"");
 	} else {
 		epicsEnvSet(var,pVal+1);

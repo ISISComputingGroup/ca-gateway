@@ -56,8 +56,6 @@
 # include <sys/time.h>
 #endif
 
-#include <iostream>
-
 #include "tsDLList.h"
 
 #include <gdd.h>
@@ -202,7 +200,7 @@ gatePvData::gatePvData(gateServer* m,gateAsEntry* pase,const char* name)
 	value_mask|=mrg->valueEventMask();
 
 
-    prop_get_state = 1;
+    prop_get_state = 1; // Being used to ignore first propEventCB
 }
 
 gatePvData::~gatePvData(void)
@@ -966,7 +964,7 @@ int gatePvData::get(readType read_type)
 					  	"for %s.\n"
                         "Set EPICS_CA_MAX_ARRAY_BYTES to at least %lu\n",
                         timeStamp(),name()?name():"Unknown",
-                              (unsigned long) bytes*totalElements() + sizeof(caHdr) + 2*sizeof(ca_uint32_t));
+                              (unsigned long)(bytes*totalElements() + sizeof(caHdr) + 2*sizeof(ca_uint32_t)));
 					}
 				}
 			}
@@ -991,7 +989,7 @@ int gatePvData::get(readType read_type)
 					  	"for %s.\n"
                         "Set EPICS_CA_MAX_ARRAY_BYTES to at least %lu\n",
                         timeStamp(),name()?name():"Unknown",
-                              (unsigned long) bytes*totalElements() + sizeof(caHdr) + 2*sizeof(ca_uint32_t));
+                              (unsigned long)(bytes*totalElements() + sizeof(caHdr) + 2*sizeof(ca_uint32_t)));
 					}
 				}
 			}
@@ -1125,6 +1123,10 @@ int gatePvData::put(const gdd & dd, class gateAsyncW * pWIO )
 				  "for %s:\n"
 				  " %s\n",
 				  timeStamp(),name()?name():"Unknown",ca_message(stat));
+				// No putCB will ever come for this request.
+				// Remove and delete the callback id (fixing an old leak).
+				callback_list.remove(*cbid);
+				delete cbid;
 			}
 		} else {
 #if DEBUG_SLIDER
@@ -1368,10 +1370,11 @@ void gatePvData::putCB(EVENT_ARGS args)
 	// We are through with the callback id.  Remove it from the
 	// callback_list and delete it.
 	pv->callback_list.remove(*cbid);
-	gateAsyncW * pWIO = reinterpret_cast < gateAsyncW * >
-				( cbid->getPrivatePtr () );
+	gateAsyncW * pWIO = cbid->getPrivatePtr ();
 	delete cbid;
 
+	// If pWIO is non-NULL it is still alive (its destructor would have
+	// cleared this pointer otherwise). Deleting cbid has broken the link.
 	if (!pWIO) return;
 	// Check if the originating vc is still around.
 	if(!pv->vc || pv->vc->getVcID() != vcid) return;
@@ -1425,6 +1428,9 @@ void gatePvData::eventCB(EVENT_ARGS args)
 				printf("  dd=%p needAddRemove=%d\n",
 					   dd,
 					   pv->needAddRemove());
+#endif
+#if DEBUG_GDD
+                dumpdd(1, "gatePvData::eventCB setEventData", pv->name(), dd);
 #endif
 				stat_sevr_changed = pv->vc->setEventData(dd);
 
@@ -1503,6 +1509,9 @@ void gatePvData::logEventCB(EVENT_ARGS args)
 					   dd,
 					   pv->needAddRemove());
 #endif
+#if DEBUG_GDD
+                dumpdd(1, "gatePvData::logEventCB setEventData", pv->name(), dd);
+#endif
 				pv->vc->setEventData(dd);
 
 				if(pv->needAddRemove())
@@ -1556,28 +1565,40 @@ void gatePvData::propEventCB(EVENT_ARGS args)
         // only sends event_data and does ADD transactions
         if(pv->active())
         {
-            gateDebug2(5,"gatePvData::propEventCB() %s PV %d\n",pv->getStateName(), pv->propGetPending());
+            gateDebug3(5,"gatePvData::propEventCB() %s PV %s propGetPending %d\n",pv->getStateName(),pv->name(),pv->propGetPending());
             if(pv->propGetPending()) {
-                gateDebug1(5,"gatePvData::propEventCB() Ignore first event %s PV\n",pv->getStateName());
+                gateDebug1(5,"gatePvData::propEventCB() Ignore first propEvent %s PV\n",pv->getStateName());
                 pv->markPropNoGetPending();
                 return;
             }
 
+            gateDebug1(3,"gatePvData::propEventCB() %s PV runDataCB\n",pv->getStateName());
             if ((dd = pv->runDataCB(&args)))  // Create the attributes gdd
             {
 #if DEBUG_BEAM
                 printf("  dd=%p needAddRemove=%d\n", dd, pv->needAddRemove());
 #endif
                 // Update attribute cache
+                gateDebug2(3,"gatePvData::propEventCB() %s PV %s setPvData\n",pv->getStateName(),pv->name());
+#if DEBUG_ENUM
+                dumpdd(1, "gatePvData::propEventCB setPvData", pv->name(), dd);
+#endif
                 pv->vc->setPvData(dd);
             }
 
+            gateDebug2(4,"gatePvData::propEventCB() %s PV %s runValueDataCB\n",pv->getStateName(),pv->name());
             if ((dd = pv->runValueDataCB(&args)))  // Create the value gdd
             {
 #if DEBUG_BEAM
                 printf("  dd=%p needAddRemove=%d\n", dd, pv->needAddRemove());
 #endif
-                pv->vc->setEventData(dd);
+                gateDebug2(3,"gatePvData::propEventCB() %s PV %s setEventData\n",pv->getStateName(),pv->name());
+#if DEBUG_ENUM
+                dumpdd(1, "gatePvData::propEventCB setEventData", pv->name(), dd);
+#endif
+                // This dd will have an undefined timeStamp as it comes
+                // from a dbr_ctrl_* structure
+                pv->vc->setEventData(dd);   // Create new setPropData()???
 
                 if (pv->needAddRemove())
                 {
@@ -1672,7 +1693,7 @@ void gatePvData::getCB(EVENT_ARGS args)
     pv->markNoCtrlGetPending();
     if (pv->active()) {
         if (args.status == ECA_NORMAL) {
-            gateDebug1(5,"gatePvData::getCB() %s PV\n",pv->getStateName());
+            gateDebug2(5,"gatePvData::getCB() %s PV %s runDataCB\n",pv->getStateName(),pv->name());
             // Update property cache with received property data
             dd = pv->runDataCB(&args);
             if (dd)
@@ -1701,9 +1722,14 @@ void gatePvData::getCB(EVENT_ARGS args)
 
             if (args.status == ECA_NORMAL) {
                 // Update value cache with received data
+                gateDebug2(3,"gatePvData::getCB() %s PV %s runValueDataCB\n",pv->getStateName(),pv->name());
                 dd = pv->runValueDataCB(&args);
-                if (dd)
+                if (dd) {
+#if DEBUG_GDD
+                    dumpdd(1, "gatePvData::getCB runValueDataCB setEventData", pv->name(), dd);
+#endif
                     pv->vc->setEventData(dd);
+                }
 
                 if (pv->needAddRemove() && !pv->vc->needPosting()) {
                     gateDebug0(5, "gatePvData::getCB() need add/remove\n");
@@ -1766,8 +1792,12 @@ void gatePvData::getTimeCB(EVENT_ARGS args)
 		{
 			gateDebug1(5,"gatePvData::getTimeCB() %s PV\n",pv->getStateName());
             dd = pv->runEventCB(&args);
-            if (dd)
+            if (dd) {
+#if DEBUG_GDD
+                dumpdd(1, "gatePvData::getTimeCB setEventData", pv->name(), dd);
+#endif
                 pv->vc->setEventData(dd);
+            }
 
 			/* flush async get request */
 			if(pv->needAddRemove() && !pv->vc->needPosting())
@@ -2013,16 +2043,12 @@ gdd* gatePvData::eventStringCB(EVENT_ARGS * pArgs)
 		// whereas the count=1 case uses aitString, which is a class.
 		// It is not commonly used, so if this implementation is
 		// wrong, it may be awhile before it is discovered.
-        aitIndex count = pArgs->count;
+        aitIndex count = ((aitUint32)pArgs->count > maxCount ? maxCount : pArgs->count);
         aitFixedString *d, *nd;
         nd = new aitFixedString[maxCount];
 		d=(aitFixedString*)&ts->value;
-        memset(nd, 0, maxCount * sizeof(aitFixedString));
-        if (count > maxCount) {
-            std::cerr << "gatePvData::eventStringCB: count=" << count << " maxCount=" << maxCount << std::endl;
-            count = maxCount;
-        }
         memcpy(nd, d, count * sizeof(aitFixedString));
+        memset(nd + count, 0, (maxCount - count) * sizeof(aitFixedString));
         value = new gddAtomic(GR->appValue, aitEnumFixedString, 1, &count);
 		value->putRef(nd,new gateFixedStringDestruct());
 	}
@@ -2039,7 +2065,7 @@ gdd* gatePvData::eventStringCB(EVENT_ARGS * pArgs)
 
 gdd* gatePvData::eventEnumCB(EVENT_ARGS * pArgs)
 {
-	gateDebug0(10,"gatePvData::eventEnumCB\n");
+    gateDebug1(10,"gatePvData::eventEnumCB PV %s\n", name());
     dbr_time_enum* ts = (dbr_time_enum*)pArgs->dbr;
     aitIndex maxCount = totalElements();
 	gdd* value;
@@ -2059,16 +2085,12 @@ gdd* gatePvData::eventEnumCB(EVENT_ARGS * pArgs)
 		// the menu strings, so this is an unwise thing to do.  Note
 		// that the menu strings (which don't exist for the waveform)
 		// are added in dataEnumCB.
-        aitIndex count = pArgs->count;
+        aitIndex count = ((aitUint32)pArgs->count > maxCount ? maxCount : pArgs->count);
         aitEnum16 *d, *nd;
         nd = new aitEnum16[maxCount];
         d = (aitEnum16*)&ts->value;
-        memset(nd, 0, maxCount * sizeof(aitEnum16));
-        if (count > maxCount) {
-            std::cerr << "gatePvData::eventEnumCB: count=" << count << " maxCount=" << maxCount << std::endl;
-            count = maxCount;
-        }
         memcpy(nd, d, count * sizeof(aitEnum16));
+        memset(nd + count, 0, (maxCount - count) * sizeof(aitEnum16));
         value = new gddAtomic(GR->appValue, aitEnumInt16, 1, &count);
 		value->putRef(nd,new gateEnumDestruct());
 	}
@@ -2077,12 +2099,13 @@ gdd* gatePvData::eventEnumCB(EVENT_ARGS * pArgs)
 		value = new gddScalar(GR->appValue,aitEnumEnum16);
 		value->putConvert(ts->value);
 	}
-#if DEBUG_ENUM
-	printf("gatePvData::eventEnumCB\n");
-	value->dump();
-#endif
 	value->setStatSevr(ts->status,ts->severity);
 	value->setTimeStamp(&ts->stamp);
+#if DEBUG_ENUM
+//    printf("gatePvData::eventEnumCB\n");
+    dumpdd(1, "gatePvData::eventEnumCB", name(), value);
+#endif
+    gateDebug3(12,"gatePvData::eventEnumCB PV %s secPastEpoch=%u, nsec=%u \n", name(), ts->stamp.secPastEpoch, ts->stamp.nsec);
 	return value;
 }
 
@@ -2097,16 +2120,12 @@ gdd* gatePvData::eventLongCB(EVENT_ARGS * pArgs)
 	// set up the value
     if (maxCount > 1)
 	{
-        aitIndex count = pArgs->count;
+        aitIndex count = ((aitUint32)pArgs->count > maxCount ? maxCount : pArgs->count);
         aitInt32 *d, *nd;
         nd = new aitInt32[maxCount];
         d = (aitInt32*)&ts->value;
-        memset(nd, 0, maxCount * sizeof(aitInt32));
-        if (count > maxCount) {
-            std::cerr << "gatePvData::eventLongCB: count=" << count << " maxCount=" << maxCount << std::endl;
-            count = maxCount;
-        }
         memcpy(nd, d, count * sizeof(aitInt32));
+        memset(nd + count, 0, (maxCount - count) * sizeof(aitInt32));
         value = new gddAtomic(GR->appValue, aitEnumInt32, 1, &count);
 		value->putRef(nd,new gateIntDestruct());
 	}
@@ -2131,16 +2150,12 @@ gdd* gatePvData::eventCharCB(EVENT_ARGS * pArgs)
 	// set up the value
     if (maxCount > 1)
 	{
-        aitIndex count = pArgs->count;
+        aitIndex count = ((aitUint32)pArgs->count > maxCount ? maxCount : pArgs->count);
         aitInt8 *d, *nd;
         nd = new aitInt8[maxCount];
         d = (aitInt8*)&(ts->value);
-        memset(nd, 0, maxCount * sizeof(aitInt8));
-        if (count > maxCount) {
-            std::cerr << "gatePvData::eventCharCB: count=" << count << " maxCount=" << maxCount << std::endl;
-            count = maxCount;
-        }
         memcpy(nd, d, count * sizeof(aitInt8));
+        memset(nd + count, 0, (maxCount - count) * sizeof(aitInt8));
         value = new gddAtomic(GR->appValue, aitEnumInt8, 1, &count);
 		value->putRef(nd,new gateCharDestruct());
 	}
@@ -2165,16 +2180,12 @@ gdd* gatePvData::eventFloatCB(EVENT_ARGS * pArgs)
 	// set up the value
     if (maxCount > 1)
 	{
-        aitIndex count = pArgs->count;
+        aitIndex count = ((aitUint32)pArgs->count > maxCount ? maxCount : pArgs->count);
         aitFloat32 *d, *nd;
         nd = new aitFloat32[maxCount];
         d = (aitFloat32*)&(ts->value);
-        memset(nd, 0, maxCount * sizeof(aitFloat32));
-        if (count > maxCount) {
-            std::cerr << "gatePvData::eventFloatCB: count=" << count << " maxCount=" << maxCount << std::endl;
-            count = maxCount;
-        }
         memcpy(nd, d, count * sizeof(aitFloat32));
+        memset(nd + count, 0, (maxCount - count) * sizeof(aitFloat32));
         value = new gddAtomic(GR->appValue, aitEnumFloat32, 1, &count);
 		value->putRef(nd,new gateFloatDestruct());
 	}
@@ -2199,16 +2210,12 @@ gdd* gatePvData::eventDoubleCB(EVENT_ARGS * pArgs)
 	// set up the value
     if (maxCount > 1)
 	{
-        aitIndex count = pArgs->count;
+        aitIndex count = ((aitUint32)pArgs->count > maxCount ? maxCount : pArgs->count);
         aitFloat64 *d, *nd;
         nd = new aitFloat64[maxCount];
         d = (aitFloat64*)&(ts->value);
-        memset(nd, 0, maxCount * sizeof(aitFloat64));
-        if (count > maxCount) {
-            std::cerr << "gatePvData::eventDoubleCB: count=" << count << " maxCount=" << maxCount << std::endl;
-            count = maxCount;
-        }
         memcpy(nd, d, count * sizeof(aitFloat64));
+        memset(nd + count, 0, (maxCount - count) * sizeof(aitFloat64));
         value = new gddAtomic(GR->appValue, aitEnumFloat64, 1, &count);
 		value->putRef(nd,new gateDoubleDestruct());
 	}
@@ -2233,16 +2240,12 @@ gdd* gatePvData::eventShortCB(EVENT_ARGS * pArgs)
 	// set up the value
     if (maxCount > 1)
 	{
-        aitIndex count = pArgs->count;
+        aitIndex count = ((aitUint32)pArgs->count > maxCount ? maxCount : pArgs->count);
         aitInt16 *d, *nd;
         nd = new aitInt16[maxCount];
         d = (aitInt16*)&(ts->value);
-        memset(nd, 0, maxCount * sizeof(aitInt16));
-        if (count > maxCount) {
-            std::cerr << "gatePvData::eventShortCB: count=" << count << " maxCount=" << maxCount << std::endl;
-            count = maxCount;
-        }
         memcpy(nd, d, count * sizeof(aitInt16));
+        memset(nd + count, 0, (maxCount - count) * sizeof(aitInt16));
         value = new gddAtomic(GR->appValue, aitEnumInt16, 1, &count);
 		value->putRef(nd,new gateShortDestruct);
 	}
@@ -2300,16 +2303,12 @@ gdd* gatePvData::valueDataEnumCB(EVENT_ARGS * pArgs)
 		// the menu strings, so this is an unwise thing to do.  Note
 		// that the menu strings (which don't exist for the waveform)
 		// are added in dataEnumCB.
-        aitIndex count = pArgs->count;
+        aitIndex count = ((aitUint32)pArgs->count > maxCount ? maxCount : pArgs->count);
         aitEnum16 *d, *nd;
         nd = new aitEnum16[maxCount];
         d = (aitEnum16*)&ts->value;
-        memset(nd, 0, maxCount * sizeof(aitEnum16));
-        if (count > maxCount) {
-            std::cerr << "gatePvData::valueDataEnumCB: count=" << count << " maxCount=" << maxCount << std::endl;
-            count = maxCount;
-        }
         memcpy(nd, d, count * sizeof(aitEnum16));
+        memset(nd + count, 0, (maxCount - count) * sizeof(aitEnum16));
         value = new gddAtomic(GR->appValue, aitEnumInt16, 1, &count);
 		value->putRef(nd,new gateEnumDestruct());
 	}
@@ -2319,8 +2318,8 @@ gdd* gatePvData::valueDataEnumCB(EVENT_ARGS * pArgs)
 		value->putConvert(ts->value);
 	}
 #if DEBUG_ENUM
-	printf("gatePvData::valueDataEnumCB\n");
-	value->dump();
+//    printf("gatePvData::valueDataEnumCB\n");
+    dumpdd(1, "gatePvData::valueDataEnumCB", name(), value);
 #endif
 	value->setStatSevr(ts->status,ts->severity);
 	return value;
@@ -2337,16 +2336,12 @@ gdd* gatePvData::valueDataLongCB(EVENT_ARGS * pArgs)
 	// set up the value
     if (maxCount > 1)
 	{
-        aitIndex count = pArgs->count;
+        aitIndex count = ((aitUint32)pArgs->count > maxCount ? maxCount : pArgs->count);
         aitInt32 *d, *nd;
         nd = new aitInt32[maxCount];
         d = (aitInt32*)&ts->value;
-        memset(nd, 0, maxCount * sizeof(aitInt32));
-        if (count > maxCount) {
-            std::cerr << "gatePvData::valueDataLongCB: count=" << count << " maxCount=" << maxCount << std::endl;
-            count = maxCount;
-        }
         memcpy(nd, d, count * sizeof(aitInt32));
+        memset(nd + count, 0, (maxCount - count) * sizeof(aitInt32));
         value = new gddAtomic(GR->appValue, aitEnumInt32, 1, &count);
 		value->putRef(nd,new gateIntDestruct());
 	}
@@ -2370,16 +2365,12 @@ gdd* gatePvData::valueDataCharCB(EVENT_ARGS * pArgs)
 	// set up the value
     if (maxCount > 1)
 	{
-        aitIndex count = pArgs->count;
+        aitIndex count = ((aitUint32)pArgs->count > maxCount ? maxCount : pArgs->count);
         aitInt8 *d, *nd;
         nd = new aitInt8[maxCount];
         d = (aitInt8*)&(ts->value);
-        memset(nd, 0, maxCount * sizeof(aitInt8));
-        if (count > maxCount) {
-            std::cerr << "gatePvData::valueDataCharCB: count=" << count << " maxCount=" << maxCount << std::endl;
-            count = maxCount;
-        }
         memcpy(nd, d, count * sizeof(aitInt8));
+        memset(nd + count, 0, (maxCount - count) * sizeof(aitInt8));
         value = new gddAtomic(GR->appValue, aitEnumInt8, 1, &count);
 		value->putRef(nd,new gateCharDestruct());
 	}
@@ -2403,16 +2394,12 @@ gdd* gatePvData::valueDataFloatCB(EVENT_ARGS * pArgs)
 	// set up the value
     if (maxCount > 1)
 	{
-        aitIndex count = pArgs->count;
+        aitIndex count = ((aitUint32)pArgs->count > maxCount ? maxCount : pArgs->count);
         aitFloat32 *d, *nd;
         nd = new aitFloat32[maxCount];
         d = (aitFloat32*)&(ts->value);
-        memset(nd, 0, maxCount * sizeof(aitFloat32));
-        if (count > maxCount) {
-            std::cerr << "gatePvData::valueDataFloatCB: count=" << count << " maxCount=" << maxCount << std::endl;
-            count = maxCount;
-        }
         memcpy(nd, d, count * sizeof(aitFloat32));
+        memset(nd + count, 0, (maxCount - count) * sizeof(aitFloat32));
         value = new gddAtomic(GR->appValue, aitEnumFloat32, 1, &count);
 		value->putRef(nd,new gateFloatDestruct());
 	}
@@ -2436,16 +2423,12 @@ gdd* gatePvData::valueDataDoubleCB(EVENT_ARGS * pArgs)
 	// set up the value
     if (maxCount > 1)
 	{
-        aitIndex count = pArgs->count;
+        aitIndex count = ((aitUint32)pArgs->count > maxCount ? maxCount : pArgs->count);
         aitFloat64 *d,*nd;
         nd = new aitFloat64[maxCount];
         d = (aitFloat64*)&(ts->value);
-        memset(nd, 0, maxCount * sizeof(aitFloat64));
-        if (count > maxCount) {
-            std::cerr << "gatePvData::valueDataDoubleCB: count=" << count << " maxCount=" << maxCount << std::endl;
-            count = maxCount;
-        }
         memcpy(nd, d, count * sizeof(aitFloat64));
+        memset(nd + count, 0, (maxCount - count) * sizeof(aitFloat64));
         value = new gddAtomic(GR->appValue, aitEnumFloat64, 1, &count);
 		value->putRef(nd,new gateDoubleDestruct());
 	}
@@ -2455,6 +2438,12 @@ gdd* gatePvData::valueDataDoubleCB(EVENT_ARGS * pArgs)
 		*value=ts->value;
 	}
 	value->setStatSevr(ts->status,ts->severity);
+
+#if DEBUG_GDD
+    // Note: This gdd value will have undefined timeStamp (0,0)
+    // as dbr_ctrl_double doesn't contain a timeStamp.
+    dumpdd(1, "gatePvData::valueDataDoubleCB", name(), value);
+#endif
 	return value;
 }
 
@@ -2469,16 +2458,12 @@ gdd* gatePvData::valueDataShortCB(EVENT_ARGS * pArgs)
 	// set up the value
     if (maxCount > 1)
 	{
-        aitIndex count = pArgs->count;
+        aitIndex count = ((aitUint32)pArgs->count > maxCount ? maxCount : pArgs->count);
         aitInt16 *d, *nd;
         nd = new aitInt16[maxCount];
         d = (aitInt16*)&(ts->value);
-        memset(nd, 0, maxCount * sizeof(aitInt16));
-        if (count > maxCount) {
-            std::cerr << "gatePvData::valueDataShortCB: count=" << count << " maxCount=" << maxCount << std::endl;
-            count = maxCount;
-        }
         memcpy(nd, d, count * sizeof(aitInt16));
+        memset(nd + count, 0, (maxCount - count) * sizeof(aitInt16));
         value = new gddAtomic(GR->appValue, aitEnumInt16, 1, &count);
 		value->putRef(nd,new gateShortDestruct);
 	}

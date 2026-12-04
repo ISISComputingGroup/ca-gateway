@@ -18,23 +18,27 @@
 
 #include <stdio.h>
 #include <string.h>
-#include <ctype.h>
 #include <sys/stat.h>
 #include <time.h>
 
 #ifdef _WIN32
-/* WIN32 does not have unistd.h and does not define the following constants */
-# define F_OK 00
-# define W_OK 02
-# define R_OK 04
-# include <direct.h>     /* for getcwd (usually in sys/parm.h or unistd.h) */
-# include <io.h>         /* for access, chmod  (usually in unistd.h) */
+  #include <direct.h>     /* for getcwd (usually in sys/parm.h or unistd.h) */
+  #include <io.h>         /* for access, chmod  (usually in unistd.h) */
+  /* Windows does not have unistd.h and older versions may not define the following constants */
+  #ifndef F_OK
+    #define F_OK 00
+  #endif
+  #ifndef W_OK
+    #define W_OK 02
+  #endif
+  #ifndef R_OK
+    #define R_OK 04
+  #endif
 #else
 # include <unistd.h>
 # include <sys/utsname.h>
 #endif
 
-#include "cadef.h"
 #include "epicsStdio.h"
 
 #include "gateResources.h"
@@ -48,6 +52,24 @@
   #include <caPutLog.h>
   #include <caPutLogTask.h>
   #include <caPutLogAs.h>
+  #ifdef WITH_CAPUTLOG_JSON
+    #include <caPutJsonLogTask.h>
+  #endif
+
+// caPutLogInit() got a third (timeout) argument in caPutLog 4.1, but the
+// HAS_caPutLogInit_arg3timeout feature macro was only added in 4.2.
+// Select the call by overloading on the function's type instead.
+static inline int caPutLogInitCall(int (*init)(const char *, int, double),
+                            const char *addr, int config)
+{
+    return init(addr, config, 0.0);
+}
+static inline int caPutLogInitCall(int (*init)(const char *, int),
+                            const char *addr, int config)
+{
+    return init(addr, config);
+}
+#define caPutLogINIT(arg1,arg2) caPutLogInitCall(caPutLogInit, arg1, arg2)
 #endif
 
 // Global variables
@@ -190,6 +212,70 @@ static int gddToVALUE(const gdd *gddVal, short dbfld_dbrtype, VALUE *valueStruct
    return(0);
 }
 
+#ifdef WITH_CAPUTLOG_JSON
+/*
+ * gddArrayToVALUE(): fill a VALUE with (the beginning of) a gdd's data,
+ * as caPutLog does for array fields on an IOC.
+ * Scalars are handled as arrays with one element.
+ * The number of elements stored in the VALUE (limited by its size)
+ * is returned in *log_size; the return value is the number of
+ * elements in the gdd.
+ */
+static int gddArrayToVALUE(const gdd *gddVal, short dbfld_dbrtype, VALUE *valueStruct, int *log_size)
+{
+    if (gddVal->dimension() == 0) {
+        gddToVALUE(gddVal, dbfld_dbrtype, valueStruct);
+        *log_size = 1;
+        return 1;
+    }
+
+    memset(valueStruct, 0, sizeof(VALUE));
+    size_t count = gddVal->getDataSizeElements();
+    size_t max = caPutLogMaxArraySize(dbfld_dbrtype);
+    // DBR_CHAR arrays are logged as a string: keep the terminating NUL
+    if (dbfld_dbrtype == DBFLD::D_CHAR && max > 0) max--;
+    size_t n = count < max ? count : max;
+    const void *data = gddVal->dataPointer();
+    if (!data) n = 0;
+
+    if (n == 0) {
+        // nothing to copy
+    } else if (dbfld_dbrtype == DBFLD::D_CHAR) {
+        memcpy(valueStruct->a_int8, data, n * sizeof(valueStruct->a_int8[0]));
+    } else if (dbfld_dbrtype == DBFLD::D_UCHAR) {
+        memcpy(valueStruct->a_uint8, data, n * sizeof(valueStruct->a_uint8[0]));
+    } else if (dbfld_dbrtype == DBFLD::D_SHORT) {
+        memcpy(valueStruct->a_int16, data, n * sizeof(valueStruct->a_int16[0]));
+    } else if (dbfld_dbrtype == DBFLD::D_USHORT) {
+        memcpy(valueStruct->a_uint16, data, n * sizeof(valueStruct->a_uint16[0]));
+    } else if (dbfld_dbrtype == DBFLD::D_LONG) {
+        memcpy(valueStruct->a_int32, data, n * sizeof(valueStruct->a_int32[0]));
+    } else if (dbfld_dbrtype == DBFLD::D_ULONG) {
+        memcpy(valueStruct->a_uint32, data, n * sizeof(valueStruct->a_uint32[0]));
+    } else if (dbfld_dbrtype == DBFLD::D_FLOAT) {
+        memcpy(valueStruct->a_float, data, n * sizeof(valueStruct->a_float[0]));
+    } else if (dbfld_dbrtype == DBFLD::D_DOUBLE) {
+        memcpy(valueStruct->a_double, data, n * sizeof(valueStruct->a_double[0]));
+    } else if (gddVal->primitiveType() == aitEnumFixedString) {
+        const aitFixedString *str = static_cast<const aitFixedString *>(data);
+        for (size_t i = 0; i < n; i++) {
+            strncpy(valueStruct->a_string[i], str[i].fixed_string, MAX_STRING_SIZE - 1);
+        }
+    } else if (gddVal->primitiveType() == aitEnumString) {
+        const aitString *str = static_cast<const aitString *>(data);
+        for (size_t i = 0; i < n; i++) {
+            if (str[i].string())
+                strncpy(valueStruct->a_string[i], str[i].string(), MAX_STRING_SIZE - 1);
+        }
+    } else {
+        // unsupported type: log no elements
+        n = 0;
+    }
+    *log_size = static_cast<int>(n);
+    return static_cast<int>(count);
+}
+#endif /* WITH_CAPUTLOG_JSON */
+
 /*
  * VALUE_to_string(): convert VALUE to string
  */
@@ -224,6 +310,66 @@ static int VALUE_to_string(char *pbuf, size_t buflen, const VALUE *pval, short d
     }
 }
 
+/*
+ * gdd_to_log_string(): convert gdd to string for logging
+ * Handles arrays/waveforms correctly.
+ */
+static int gdd_to_log_string(char *pbuf, size_t buflen, const gdd *gddVal)
+{
+    if (gddVal->dimension() > 0) {
+        // Handle array
+        size_t n = gddVal->getDataSizeElements();
+        size_t written = 0;
+        int type = gddGetOurType(gddVal);
+
+        int l = epicsSnprintf(pbuf, buflen, "[");
+        if (l > 0) written += l;
+
+        for (size_t i = 0; i < n && written < buflen - 1; ++i) {
+            char elem_buf[64];
+            VALUE v;
+            memset(&v, 0, sizeof(VALUE));
+
+            // Extract element
+            if (type == DBFLD::D_CHAR || type == DBFLD::D_UCHAR) {
+                v.v_uint8 = (reinterpret_cast<const aitUint8 *>(gddVal->dataPointer()))[i];
+            } else if (type == DBFLD::D_SHORT) {
+                v.v_int16 = (reinterpret_cast<const aitInt16 *>(gddVal->dataPointer()))[i];
+            } else if (type == DBFLD::D_USHORT) {
+                v.v_uint16 = (reinterpret_cast<const aitUint16 *>(gddVal->dataPointer()))[i];
+            } else if (type == DBFLD::D_LONG) {
+                v.v_int32 = (reinterpret_cast<const aitInt32 *>(gddVal->dataPointer()))[i];
+            } else if (type == DBFLD::D_ULONG) {
+                v.v_uint32 = (reinterpret_cast<const aitUint32 *>(gddVal->dataPointer()))[i];
+            } else if (type == DBFLD::D_FLOAT) {
+                v.v_float = (reinterpret_cast<const aitFloat32 *>(gddVal->dataPointer()))[i];
+            } else if (type == DBFLD::D_DOUBLE) {
+                v.v_double = (reinterpret_cast<const aitFloat64 *>(gddVal->dataPointer()))[i];
+            } else {
+                // String or other
+                int l2 = epicsSnprintf(pbuf + written, buflen - written, "Array of unsupported type");
+                if (l2 > 0) written += l2;
+                break;
+            }
+
+            VALUE_to_string(elem_buf, sizeof(elem_buf), &v, type);
+            int l2 = epicsSnprintf(pbuf + written, buflen - written, "%s%s", (i == 0 ? "" : ", "), elem_buf);
+            if (l2 > 0) written += l2;
+            if (written >= buflen) break;
+        }
+        if (written < buflen) {
+            epicsSnprintf(pbuf + written, buflen - written, "]");
+        }
+        return (int)written;
+    } else {
+        // Scalar
+        VALUE v;
+        int type = gddGetOurType(gddVal);
+        gddToVALUE(gddVal, type, &v);
+        return VALUE_to_string(pbuf, buflen, &v, type);
+    }
+}
+
 #if 0
 static char *debugVALUEString(const VALUE *v, int dbfld_dbrtype, char *buffer, size_t buflen)
 {
@@ -235,6 +381,7 @@ static char *debugVALUEString(const VALUE *v, int dbfld_dbrtype, char *buffer, s
 #endif // WITH_CAPUTLOG
 
 gateResources::gateResources(void)
+    : cacheMode(true)
 {
 	as = NULL;
     if(access(GATE_PV_ACCESS_FILE,F_OK)==0)
@@ -252,12 +399,14 @@ gateResources::gateResources(void)
     else
       command_file=NULL;
 
-
-
 	// Miscellaneous initializations
 	putlog_file=NULL;
 #ifdef WITH_CAPUTLOG
     caputlog_address=NULL;
+    caputlog_json=false;
+#ifdef WITH_CAPUTLOG_JSON
+    json_logger=NULL;
+#endif
 #endif
 	putlogFp=NULL;
 	report_file=strDup(GATE_REPORT_FILE);
@@ -349,14 +498,29 @@ int gateResources::setCaPutlogAddress(const char* address)
 
 int gateResources::caPutLog_Init(void)
 {
-  if (caputlog_address) {
-    return caPutLogInit(caputlog_address,caPutLogAll);
+  if (!caputlog_address) return 1;
+#ifdef WITH_CAPUTLOG_JSON
+  if (caputlog_json) {
+    json_logger = CaPutJsonLogTask::getInstance();
+    if (!json_logger) {
+      fprintf(stderr, "%s Cannot create the caPutLog JSON logger\n", timeStamp());
+      return 1;
+    }
+    return json_logger->initialize(caputlog_address, caPutJsonLogAll, 0.0)
+           == caPutJsonLogSuccess ? 0 : 1;
   }
-  return 1;
+#endif
+  return caPutLogINIT(caputlog_address, caPutLogAll);
 }
 
 void gateResources::caPutLog_Term(void)
 {
+#ifdef WITH_CAPUTLOG_JSON
+  if (caputlog_json) {
+    if (json_logger) json_logger->stop();
+    return;
+  }
+#endif
   caPutLogTaskStop();
 }
 
@@ -375,20 +539,47 @@ void gateResources::caPutLog_Send
     errlogPrintf("gateResources::caPutLogSend: memory allocation failed\n");
     return;
   }
-  strcpy(pdata->userid,user);
-  strcpy(pdata->hostid,host);
-  strcpy(pdata->pv_name,pvname);
+  epicsSnprintf(pdata->userid, sizeof(pdata->userid), "%s", user);
+  epicsSnprintf(pdata->hostid, sizeof(pdata->hostid), "%s", host);
+  epicsSnprintf(pdata->pv_name, sizeof(pdata->pv_name), "%s", pvname);
+  // used by caPutLog to detect consecutive puts to the same channel
   pdata->pfield = (void *) pvname;
   pdata->type = gddGetOurType(new_value);
-  gddToVALUE(new_value,pdata->type,&pdata->new_value.value);
   new_value->getTimeStamp(&pdata->new_value.time);
-  if ((old_value) && (old_value->primitiveType() != aitEnumInvalid) && (gddGetOurType(old_value) == pdata->type)) {
+
+  bool use_old = (old_value) && (old_value->primitiveType() != aitEnumInvalid)
+                 && (gddGetOurType(old_value) == pdata->type);
+
+#ifdef WITH_CAPUTLOG_JSON
+  // Arrays (also used for scalars, which are arrays with one element)
+  pdata->is_array = new_value->dimension() > 0 || (use_old && old_value->dimension() > 0);
+  pdata->new_size = gddArrayToVALUE(new_value, pdata->type, &pdata->new_value.value,
+                                    &pdata->new_log_size);
+  if (use_old) {
+    pdata->old_size = gddArrayToVALUE(old_value, pdata->type, &pdata->old_value,
+                                      &pdata->old_log_size);
+  } else {
+    // if no usable old_value provided, fill in data.old_value with copy of new value
+    // as there's no way to flag a VALUE struct as invalid
+    memcpy(&pdata->old_value, &pdata->new_value.value, sizeof(VALUE));
+    pdata->old_size = pdata->new_size;
+    pdata->old_log_size = pdata->new_log_size;
+  }
+
+  if (caputlog_json) {
+    json_logger->addPutToQueue(pdata);
+    return;
+  }
+#else
+  gddToVALUE(new_value,pdata->type,&pdata->new_value.value);
+  if (use_old) {
     gddToVALUE(old_value,pdata->type,&pdata->old_value);
   } else {
     // if no usable old_value provided, fill in data.old_value with copy of new value
     // as there's no way to flag a VALUE struct as invalid
     memcpy(&pdata->old_value,&pdata->new_value.value,sizeof(VALUE));
   }
+#endif
   caPutLogTaskSend(pdata);
 }
 
@@ -401,8 +592,7 @@ void gateResources::putLog(
        const gdd       *       new_value       )
 {
        if(fp) {
-               VALUE   oldVal,                 newVal;
-               char    acOldVal[20],   acNewVal[20];
+               char    acOldVal[1024],   acNewVal[1024];
                if ( old_value == NULL )
                {
                        acOldVal[0] = '?';
@@ -410,11 +600,9 @@ void gateResources::putLog(
                }
                else
                {
-                       gddToVALUE( old_value, gddGetOurType(old_value), &oldVal );
-                       VALUE_to_string( acOldVal, 20, &oldVal, gddGetOurType(old_value) );
+                       gdd_to_log_string( acOldVal, 1024, old_value );
                }
-               gddToVALUE( new_value, gddGetOurType(new_value), &newVal );
-               VALUE_to_string( acNewVal, 20, &newVal, gddGetOurType(new_value) );
+               gdd_to_log_string( acNewVal, 1024, new_value );
                fprintf(fp,"%s %s@%s %s %s old=%s\n",
                  timeStamp(),
                  user?user:"Unknown",

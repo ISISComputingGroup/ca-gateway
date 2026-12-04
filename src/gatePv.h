@@ -84,15 +84,34 @@ class gatePvCallbackId : public tsDLNode<gatePvCallbackId>
 {
 public:
 	gatePvCallbackId(unsigned long idIn,
-	    gatePvData *pvIn, void * pPrivateIn=0 ) :
-	id(idIn),pv(pvIn),pPrivate(pPrivateIn) {};
+	    gatePvData *pvIn, gateAsyncW * pPrivateIn=0 ) :
+	id(idIn),pv(pvIn),pPrivate(pPrivateIn)
+	{
+		// Establish the two-way link: if the gateAsyncW is destroyed
+		// first (server-side client disconnect), its destructor clears
+		// pPrivate, so putCB() never dereferences a dangling pointer.
+		if (pPrivate) pPrivate->setCallbackId(this);
+	}
+	~gatePvCallbackId()
+	{
+		// Break the two-way link so a still-alive gateAsyncW does not
+		// touch this callback id after it has been deleted.
+		if (pPrivate) pPrivate->clearCallbackId();
+	}
 	unsigned long getID(void) const { return id; }
 	gatePvData *getPV(void) const { return pv; }
-	void * getPrivatePtr () const { return pPrivate; }
+	gateAsyncW * getPrivatePtr () const { return pPrivate; }
+	// Called by ~gateAsyncW() when the referenced async write IO is
+	// destroyed (e.g. server-side client disconnect) so that a later
+	// putCB() does not dereference a dangling pointer.
+	void clearPrivatePtr () { pPrivate = 0; }
 private:
 	unsigned long id;
 	gatePvData *pv;
-	void * pPrivate;
+	gateAsyncW * pPrivate;
+	// Not copyable: the gateAsyncW back-link points to exactly one object
+	gatePvCallbackId(const gatePvCallbackId &);
+	gatePvCallbackId & operator=(const gatePvCallbackId &);
 };
 
 // This class is used to manage one process variable (channel) on the
@@ -214,7 +233,10 @@ private:
 	void markAbort(void) { abort_flag=1; }
 	void markNoAbort(void) { abort_flag=0; }
 
-	void setState(gatePvState s) { pv_state=s; }
+    void setState(gatePvState s) {
+        pv_state=s;
+        gateDebug2(3,"gatePvData::setState PV %s: %s\n", name(), getStateName());
+    }
 
     gdd* runEventCB(EVENT_ARGS *pArgs) { return (this->*event_func)(pArgs); }
     gdd* runDataCB(EVENT_ARGS *pArgs) { return (this->*data_func)(pArgs); }

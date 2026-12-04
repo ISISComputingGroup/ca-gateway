@@ -25,14 +25,20 @@ ifeq ($(CMPLR_CLASS),msvc)
   USR_LDFLAGS_WIN32 += /SUBSYSTEM:CONSOLE
 endif
 
-ifeq ($(USE_PCRE),YES)
-  USR_CXXFLAGS += -DUSE_PCRE
+ifeq ($(USE_PCRE2),YES)
+  USR_CXXFLAGS += -DUSE_PCRE2
   ifeq ($(OS_CLASS),WIN32)
-    USR_INCLUDES += -I$(PCRE_DIR)/include
-    PROD_LIBS += pcre
-	pcre_DIR = $(PCRE_DIR)/lib/$(T_A)
+    ifdef PCRE_DIR
+      # Modern or MSYS2 pcre used in Windows context
+      USR_INCLUDES += -I$(PCRE_DIR)/include
+      PROD_LIBS += pcre
+      pcre_DIR = $(PCRE_DIR)/lib/$(T_A)
+    else
+      # MSYS2 package pcre2-devel used in MSYSTEM context
+      USR_SYS_LIBS += pcre2-8
+    endif
   else
-    USR_SYS_LIBS += pcre
+    USR_SYS_LIBS += pcre2-8
   endif
 else
   # On Linux basic regex is part of libc
@@ -64,6 +70,15 @@ ifdef CAPUTLOG
   USR_LIBS += caPutLog $(EPICS_BASE_IOC_LIBS)
   USR_CXXFLAGS += -DWITH_CAPUTLOG
   USR_CFLAGS += -DWITH_CAPUTLOG
+  # JSON format (and array) support, if caPutLog provides it
+  # caPutLog < 4.2 installs caPutJsonLogTask.h exactly when it was built
+  # with JSON_AND_ARRAYS_SUPPORTED, which changes the size of LOGDATA in
+  # caPutLogTask.h. Define it the same way to match the library.
+  # (caPutLog >= 4.2 always has the array fields and ignores the macro.)
+  ifneq ($(wildcard $(CAPUTLOG)/include/caPutJsonLogTask.h),)
+    USR_CXXFLAGS += -DWITH_CAPUTLOG_JSON -DJSON_AND_ARRAYS_SUPPORTED
+    USR_CFLAGS += -DWITH_CAPUTLOG_JSON -DJSON_AND_ARRAYS_SUPPORTED
+  endif
 endif
 USR_LIBS += cas gdd
 USR_LIBS += $(EPICS_BASE_HOST_LIBS)
