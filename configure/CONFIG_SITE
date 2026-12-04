@@ -25,18 +25,18 @@ ifeq ($(OS_CLASS),WIN32)
     #    install libraries and includes from
     #    https://sourceforge.net/projects/gnuwin32/files/pcre/7.0/pcre-7.0.exe/download
     #    and set the install location here
-    PCRE_DIR=C:/Pcre
+    PCRE_DIR = $(EPICS_KIT_ROOT)/support/pcre/master
 
     # For REGEX on Windows
     #    compile gnuregex inside an EPICS support module from the sources at
     #    http://www.aps.anl.gov/epics/download/extensions/gnuregex0_13.tar.gz
     #    and set the module location here
-    REGEX_DIR=C:/epics/modules/regex
+    REGEX_DIR = $(EPICS_KIT_ROOT)/extensions/master
 
 endif
 
 # Negative regexp matching: !pattern matches when pattern does not match
-#USE_NEG_REGEXP=YES
+USE_NEG_REGEXP=YES
 
 # Enable DENY FROM
 USE_DENY_FROM=YES

@@ -28,17 +28,9 @@ endif
 ifeq ($(USE_PCRE),YES)
   USR_CXXFLAGS += -DUSE_PCRE
   ifeq ($(OS_CLASS),WIN32)
-    USR_INCLUDES += -I$(PCRE_DIR)/inc
-    PROD_LIBS += pcre3
-    ifeq ($(CMPLR_CLASS),msvc)
-      ifeq ($(T_A),windows-x64)
-        pcre3_DIR = $(PCRE_DIR)/lib/x64
-      else
-        pcre3_DIR = $(PCRE_DIR)/lib
-      endif
-    else
-      pcre3_DIR = $(PCRE_DIR)/bin
-    endif
+    USR_INCLUDES += -I$(PCRE_DIR)/include
+    PROD_LIBS += pcre
+	pcre_DIR = $(PCRE_DIR)/lib/$(T_A)
   else
     USR_SYS_LIBS += pcre
   endif
@@ -50,9 +42,6 @@ else
     regex_DIR = $(REGEX_DIR)/lib/$(T_A)
   endif
 endif
-
-PROD_LIBS += cas gdd
-PROD_LIBS += $(EPICS_BASE_HOST_LIBS)
 
 gateway_SRCS += gateway.cc
 gateway_SRCS += gatePv.cc
@@ -76,6 +65,10 @@ ifdef CAPUTLOG
   USR_CXXFLAGS += -DWITH_CAPUTLOG
   USR_CFLAGS += -DWITH_CAPUTLOG
 endif
+USR_LIBS += cas gdd
+USR_LIBS += $(EPICS_BASE_HOST_LIBS)
+
+USR_SYS_LIBS_WIN32 += user32
 
 PROD_HOST = gateway
 

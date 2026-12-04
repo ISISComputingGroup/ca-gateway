@@ -97,6 +97,18 @@ void operator delete(void* x)
 }
 #endif
 
+static void hideConsoleWindow()
+{ 
+#ifdef _WIN32
+    /* hide console window - could also link program /subsys:windows rather than console */ 
+    HWND hwnd = GetConsoleWindow();
+    if (hwnd != NULL)
+    {
+        ShowWindow(hwnd, SW_HIDE /*SW_MINIMIZE*/);
+	}
+#endif /* _WIN32 */
+}
+
 // The parameters passed in from the user are:
 //	-debug ? = set debug level, ? is the integer level to set
 //	-pvlist file_name = process variable list file
@@ -117,6 +129,7 @@ void operator delete(void* x)
 //	-sport port_number = CAS port number
 //	-ro = read only server, no puts allowed
 //	-? = display usage
+//  -hide = hide console window on WIN32
 //
 //	GATEWAY_HOME = environment variable pointing to the home of the gateway
 //
@@ -173,6 +186,7 @@ void operator delete(void* x)
 #ifdef WITH_CAPUTLOG
   #define PARM_CAPUTLOG       28
 #endif
+#define PARM_HIDE			  29
 
 #define HOME_DIR_SIZE    300
 
@@ -237,6 +251,7 @@ static PARM_STUFF ptable[] = {
     { "-mask",                5, PARM_MASK,        "event_mask" },
 	{ "-no_cache",            9, PARM_CACHE,       "(no caching)" },
 	{ "-archive",             8, PARM_ARCHIVE,     "archive monitor" },
+    { "-hide",                5, PARM_HIDE,        "(WIN32: hide console window)" },
     { "-help",                5, PARM_HELP,        NULL },
     { NULL,                  -1, -1,               NULL }
 };
@@ -249,6 +264,7 @@ static SIG_FUNC save_hup = NULL;
 static SIG_FUNC save_int = NULL;
 static SIG_FUNC save_term = NULL;
 static SIG_FUNC save_bus = NULL;
+static SIG_FUNC save_abrt = NULL;
 static SIG_FUNC save_ill = NULL;
 static SIG_FUNC save_segv = NULL;
 static SIG_FUNC save_chld = NULL;
@@ -310,6 +326,24 @@ static void sig_end(int sig)
 		  timeStamp());
 		if(save_segv) save_segv(sig);
 		abort();
+
+	case SIGABRT:
+#ifdef USE_SYSLOG
+		syslog(LOG_NOTICE|LOG_DAEMON,"PV Gateway Aborting (SIGABRT)");
+#endif
+		fprintf(stderr,"%s PV Gateway Aborting (SIGABRT)\n",
+		  timeStamp());
+#ifdef _WIN32
+        // terminate as quickly as possible, we have had hangs on some
+        // exits and Windows docs suggest that some DLL exit handlers may
+        // get called during normal exit so use TerminateProcess() to be
+        // as clean and minimal as possible
+        TerminateProcess(GetCurrentProcess(), 1);
+#else
+        if(save_abrt) save_abrt(sig);
+        _exit(1);
+#endif //#ifdef _WIN32
+
 	default:
 #ifdef USE_SYSLOG
 		syslog(LOG_NOTICE|LOG_DAEMON,"PV Gateway Exiting (Unknown Signal)");
@@ -565,6 +599,7 @@ static int startEverything(char *prefix)
 	save_hup=signal(SIGHUP,sig_end);
 	save_bus=signal(SIGBUS,sig_end);
 #endif
+	save_abrt=signal(SIGABRT,sig_end);
 	save_term=signal(SIGTERM,sig_end);
 	save_int=signal(SIGINT,sig_end);
 	save_ill=signal(SIGILL,sig_end);
@@ -698,6 +733,7 @@ int main(int argc, char** argv)
 	int dead_tout=-1;
 	int disconnect_tout=-1;
 	int reconnect_tinhib=-1;
+	int hide_console=0;
 	char* home_dir=NULL;
 	char* pvlist_file=NULL;
 	char* access_file=NULL;
@@ -781,6 +817,10 @@ int main(int argc, char** argv)
 					break;
 				case PARM_RO:
 					read_only=1;
+					not_done=0;
+					break;
+				case PARM_HIDE:
+					hide_console=1;
 					not_done=0;
 					break;
 #ifndef _WIN32
@@ -1157,6 +1197,7 @@ int main(int argc, char** argv)
 	if(caputlog_address)  	gr->setCaPutlogAddress(caputlog_address);
 #endif
 	if(report_file)	    	gr->setReportFile(report_file);
+	if(hide_console)		hideConsoleWindow();
 
 	//set caching and archive mode
 	gr->setCacheMode(cache);
