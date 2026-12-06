@@ -1,0 +1,1 @@
+This creates a dllPath file for use by instrument gateway startup bat files 
